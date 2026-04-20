@@ -1,0 +1,148 @@
+import glfw
+from OpenGL.GL import *
+from OpenGL.GL.shaders import compileProgram, compileShader
+import numpy as np
+import math
+
+VERTEX_SHADER_CODE = """
+layout (location = 0) in vec3 aPos;
+layout (location = 1) in float aHeight;
+
+uniform mat4 model;
+uniform mat4 view;
+uniform mat4 projection;
+uniform vec3 lightPos;
+
+out float vHeight;
+out float vVisibility; 
+
+
+float calculate_visibility(float z, float density) {
+    return exp(-z * density);
+}
+
+void main() {
+    vHeight = aHeight;
+    vec4 worldPos = model * vec4(aPos, 1.0);
+    
+    
+    
+    float distanceToTop = 0.5 - worldPos.y; 
+    vVisibility = calculate_visibility(max(0.0, distanceToTop), 4.5);
+
+    gl_Position = projection * view * worldPos;
+}
+"""
+
+FRAGMENT_SHADER_CODE = """
+#version 330 core
+in float vHeight;
+in float vVisibility;
+out vec4 FragColor;
+
+void main() {
+    
+    vec3 hairColor = mix(vec3(0.05, 0.02, 0.01), vec3(0.5, 0.3, 0.1), vHeight);
+    
+    
+    
+    vec3 finalColor = hairColor * vVisibility;
+    
+    
+    float rim = pow(vHeight, 2.0) * 0.2;
+    
+    FragColor = vec4(finalColor + rim, 1.0);
+}
+"""
+
+# --- UTILITIES ---
+def perspective(fovy, aspect, near, far):
+    f = 1.0 / math.tan(fovy / 2.0)
+    return np.array([[f/aspect, 0, 0, 0], [0, f, 0, 0], 
+                     [0, 0, (far+near)/(near-far), (2*far*near)/(near-far)], 
+                     [0, 0, -1, 0]], dtype=np.float32)
+
+def translation(x, y, z):
+    t = np.eye(4, dtype=np.float32)
+    t[0,3], t[1,3], t[2,3] = x, y, z
+    return t
+
+def generate_pixar_hair_cube(strands=2000):
+    """Generates ultra-dense hair to test transmittance."""
+    verts, heights = [], []
+    for _ in range(strands):
+        # Roots in a 3D volume
+        root = np.array([np.random.uniform(-0.4, 0.4), 
+                         np.random.uniform(-0.4, 0.1), 
+                         np.random.uniform(-0.4, 0.4)])
+        curr = root.copy()
+        # Create 'curly' segments as seen in Figure 1 of the PDF
+        for i in range(15):
+            verts.extend(curr)
+            heights.append(i/15.0)
+            curr += np.array([math.sin(i*0.5)*0.01, 0.04, math.cos(i*0.5)*0.01])
+            verts.extend(curr)
+            heights.append((i+1)/15.0)
+    return np.array(verts, dtype=np.float32), np.array(heights, dtype=np.float32)
+
+def main():
+    if not glfw.init(): return
+    glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
+    glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
+    glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, GL_TRUE)
+    glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+
+    window = glfw.create_window(1000, 1000, "Deep Shadow Map - Pixar Figure 1 Replica", None, None)
+    glfw.make_context_current(window)
+
+    vao = glGenVertexArrays(1)
+    glBindVertexArray(vao)
+
+    shader = compileProgram(
+        compileShader(VERTEX_SHADER_CODE, GL_VERTEX_SHADER),
+        compileShader(FRAGMENT_SHADER_CODE, GL_FRAGMENT_SHADER)
+    )
+
+    v_pos, v_h = generate_pixar_hair_cube()
+    
+    for i, data in enumerate([v_pos, v_h]):
+        vbo = glGenBuffers(1)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo)
+        glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
+        glVertexAttribPointer(i, 3 if i==0 else 1, GL_FLOAT, GL_FALSE, 0, None)
+        glEnableVertexAttribArray(i)
+
+    glEnable(GL_DEPTH_TEST)
+    glViewport(0, 0, *glfw.get_framebuffer_size(window))
+
+    m_loc = glGetUniformLocation(shader, "model")
+    v_loc = glGetUniformLocation(shader, "view")
+    p_loc = glGetUniformLocation(shader, "projection")
+
+    while not glfw.window_should_close(window):
+        # Background color: Dark grey (as seen in many paper figures)
+        glClearColor(0.02, 0.05, 0.1, 1.0)
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+
+        glUseProgram(shader)
+        
+        # Camera Setup: Angled "Inspector" view
+        view = translation(0, 0, -1.8)
+        proj = perspective(math.radians(40), 1.0, 0.1, 100.0)
+        
+        # Static identity model (hair cube doesn't move)
+        model = np.eye(4, dtype=np.float32)
+        
+        glUniformMatrix4fv(p_loc, 1, GL_TRUE, proj)
+        glUniformMatrix4fv(v_loc, 1, GL_TRUE, view)
+        glUniformMatrix4fv(m_loc, 1, GL_TRUE, model)
+
+        glDrawArrays(GL_LINES, 0, len(v_pos) 
+
+        glfw.swap_buffers(window)
+        glfw.poll_events()
+
+    glfw.terminate()
+
+if __name__ == "__main__":
+    main()
